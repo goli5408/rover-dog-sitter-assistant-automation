@@ -60,13 +60,16 @@ var TBLCalendar = (function () {
   function rel(p) {return (p && p.relation || []).map(function(x){return x.id.toLowerCase().replace(/-/g,'');});}
   function parseTitle(title) {
     var m = String(title||'').match(/^\s*(.+?)\s*\/\s*(.+?)\s*:\s*(.+?)\s*$/);
-    if(!m)return {error:'TITLE_FORMAT'};
-    var rawService=norm(m[3]);
+    // Rover subscription event titles omit the owner: "Dog: Boarding" or "Dog: Boarding request".
+    var roverTitle=!m&&String(title||'').match(/^\s*([^/:]+?)\s*:\s*(.+?)\s*$/);
+    if(!m&&!roverTitle)return {error:'TITLE_FORMAT'};
+    var rawService=norm(m?m[3]:roverTitle[2]);
     var request=/\b(request|inquiry|meet and greet)\b/.test(rawService);
     var clean=rawService.replace(/\b(request|inquiry)\b/g,'').trim();
     var service=SERVICES[clean];
     if(!service)return {error:'SERVICE_UNKNOWN'};
-    return {dog:m[1].trim(),owner:m[2].trim(),service:service,isRequest:request};
+    return {dog:(m?m[1]:roverTitle[1]).trim(),owner:m?m[2].trim():'',service:service,
+      isRequest:request,roverSimple:!m};
   }
   function source(description) {
     var d=String(description||'');
@@ -134,6 +137,63 @@ var TBLCalendar = (function () {
     var standard=matchProfile(parsed,customers,pets);
     return standard.state==='MATCHED'?standard:{state:'NEEDS_REVIEW',reason:standard.reason};
   }
+
+  // Rover request descriptions provide the owner and exact pickup/drop-off clock
+  // times, even when the request appears as an all-day Calendar event.
+  function requestDetails(description,dates) {
+    var d=String(description||'');
+    var who=d.match(/(?:^|\s)([\p{L}][\p{L}\p{M}\s.'’-]{0,85}?)\s+has sent you a booking request\b/iu);
+    var times=d.match(/\bStarts?\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+([A-Za-z]+)\s+(\d{1,2})\s+from\s+(\d{1,2}:\d{2}\s*[AP]M)\s+Ends?\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+([A-Za-z]+)\s+(\d{1,2})\s+from\s+(\d{1,2}:\d{2}\s*[AP]M)/i);
+    if(!who||!times)return {error:'REQUEST_DETAILS_MISSING'};
+    var months={'january':1,'february':2,'march':3,'april':4,'may':5,'june':6,
+      'july':7,'august':8,'september':9,'october':10,'november':11,'december':12};
+    function sameDay(label,day,iso){
+      return months[String(label).toLowerCase()]===Number(iso.slice(5,7))&&Number(day)===Number(iso.slice(8,10));
+    }
+    if(!sameDay(times[1],times[2],dates.start)||!sameDay(times[4],times[5],dates.end))
+      return {error:'REQUEST_DATES_MISMATCH'};
+    function clock(value){
+      var m=String(value).match(/^(\d{1,2}):(\d{2})\s*([AP]M)$/i);
+      if(!m)return '';
+      var hh=Number(m[1]),mm=Number(m[2]);if(hh<1||hh>12||mm>59)return '';
+      return String((hh%12)+(m[3].toUpperCase()==='PM'?12:0)).padStart(2,'0')+':'+String(mm).padStart(2,'0');
+    }
+    var startClock=clock(times[3]),endClock=clock(times[6]);
+    if(!startClock||!endClock)return {error:'REQUEST_TIME_INVALID'};
+    return {owner:who[1].trim(),start:dates.start+'T'+startClock,end:dates.end+'T'+endClock};
+  }
+  function resolveRoverOwner(ev,parsed,requests) {
+    if(!parsed.roverSimple)return {parsed:parsed};
+    if(parsed.isRequest)return {reason:'REQUEST_NOT_CONFIRMED'};
+    var dates=eventDates(ev);
+    // A finalized booking must contain precise times to match the request safely.
+    if(dates.kind!=='TIMED')return {reason:'ROVER_BOOKING_TIME_MISSING'};
+    var start=dates.startTime.slice(0,16),end=dates.endTime.slice(0,16);
+    var matches=[];
+    (requests||[]).forEach(function(request){
+      var p=parseTitle(request.event.getTitle());
+      if(p.error||!p.roverSimple||!p.isRequest||norm(p.dog)!==norm(parsed.dog)||p.service!==parsed.service)return;
+      var rd=eventDates(request.event);
+      if(rd.start!==dates.start||rd.end!==dates.end)return;
+      var details=requestDetails(request.event.getDescription(),rd);
+      if(details.error)return;
+      if(details.start===start&&details.end===end)matches.push(details);
+    });
+    if(matches.length!==1)return {reason:matches.length?'MULTIPLE_MATCHING_ROVER_REQUESTS':'MATCHING_ROVER_REQUEST_MISSING'};
+    return {parsed:{dog:parsed.dog,owner:matches[0].owner,service:parsed.service,isRequest:false}};
+  }
+  function resolvePair(ev,ctx,calendarSource) {
+    var parsed=parseTitle(ev.getTitle());
+    if(parsed.error)return {state:'NEEDS_REVIEW',reason:parsed.error};
+    if(parsed.isRequest)return {state:'NEEDS_REVIEW',reason:'REQUEST_NOT_CONFIRMED'};
+    if(parsed.roverSimple&&calendarSource!=='Rover')return {state:'NEEDS_REVIEW',reason:'ROVER_TITLE_OUTSIDE_ROVER_CALENDAR'};
+    if(parsed.roverSimple){
+      var resolved=resolveRoverOwner(ev,parsed,ctx.requests);
+      if(resolved.reason)return {state:'NEEDS_REVIEW',reason:resolved.reason};
+      parsed=resolved.parsed;
+    }
+    return matchProfileWithAliases(parsed,ctx.customers,ctx.pets,ctx.aliases||[]);
+  }
   function localDate(d) {return Utilities.formatDate(d,'America/Los_Angeles','yyyy-MM-dd');}
   function localDateTime(d) {return Utilities.formatDate(d,'America/Los_Angeles',"yyyy-MM-dd'T'HH:mm:ssXXX");}
   function allDayDate(d) {
@@ -177,7 +237,7 @@ var TBLCalendar = (function () {
     if(ev.isRecurringEvent&&ev.isRecurringEvent()){base.reason='RECURRING_EVENT_REVIEW';return base;}
     if(sourceReason){base.reason=sourceReason;return base;}
     if(parsed.isRequest){base.reason='REQUEST_NOT_CONFIRMED';return base;}
-    var pair=matchProfileWithAliases(parsed,ctx.customers,ctx.pets,ctx.aliases||[]);
+    var pair=resolvePair(ev,ctx,calendarSource);
     if(pair.state!=='MATCHED'){base.reason=pair.reason;return base;}
     var petId=uid(pair.pet.id);
     var sameKey=ctx.bookings.filter(function(b){return plain(b.properties[EVENT_KEY_PROPERTY])===base.calendarEventKey;});
@@ -217,19 +277,22 @@ var TBLCalendar = (function () {
     if(rover.getId()===direct.getId())throw new Error('Rover and Direct calendar IDs must be different.');
     var now=new Date(),from=new Date(now.getTime()-40*86400000),to=new Date(now.getTime()+100*86400000);
     var sources=[{cal:rover,kind:'Rover'},{cal:direct,kind:'Direct'}];
-    var candidates=[],excluded=0;
+    var candidates=[],requests=[],excluded=0;
     sources.forEach(function(s){
       s.cal.getEvents(from,to).forEach(function(e){
         // Protect personal-calendar privacy. Only events that follow the
         // explicit booking convention are considered, even in Rover calendar.
         if(parseTitle(e.getTitle()).error){excluded++;return;}
+        var parsed=parseTitle(e.getTitle());
+        if(parsed.roverSimple&&s.kind!=='Rover'){excluded++;return;}
+        if(parsed.isRequest){if(parsed.roverSimple&&s.kind==='Rover')requests.push({event:e});return;}
         candidates.push({event:e,source:s.kind,calendarId:s.cal.getId()});
       });
     });
     var ctx={customers:rows(c.CUSTOMERS_DATA_SOURCE_ID,c),pets:rows(c.DOGS_DATA_SOURCE_ID,c),bookings:rows(c.BOOKINGS_DATA_SOURCE_ID,c),aliases:verifiedAliases()};
     var result=candidates.map(function(x){
       var scoped={customers:ctx.customers,pets:ctx.pets,bookings:ctx.bookings,
-        calendarId:x.calendarId,aliases:ctx.aliases};
+        calendarId:x.calendarId,aliases:ctx.aliases,requests:requests};
       return evaluate(x.event,scoped,x.source);
     });
     var sh=sheet();
@@ -298,12 +361,13 @@ var TBLCalendar = (function () {
       ensureNotionSchema(c);
       var selected=getEventForKey(c,key);
       var ctx={customers:rows(c.CUSTOMERS_DATA_SOURCE_ID,c),pets:rows(c.DOGS_DATA_SOURCE_ID,c),
-        bookings:rows(c.BOOKINGS_DATA_SOURCE_ID,c),aliases:verifiedAliases(),calendarId:selected.calendarId};
+        bookings:rows(c.BOOKINGS_DATA_SOURCE_ID,c),aliases:verifiedAliases(),calendarId:selected.calendarId,
+        requests:requestEvents(c)};
       var checked=evaluate(selected.event,ctx,selected.source);
       if(checked.calendarEventKey!==key||checked.action!=='CANDIDATE_CREATE')
         throw new Error('Not eligible for create: '+checked.action+' / '+checked.reason);
       var parsed=parseTitle(selected.event.getTitle());
-      var matching=matchProfileWithAliases(parsed,ctx.customers,ctx.pets,ctx.aliases);
+      var matching=resolvePair(selected.event,ctx,selected.source);
       if(matching.state!=='MATCHED')throw new Error('Owner/pet relation not uniquely confirmed');
       var dates=eventDates(selected.event);
       var properties={};
@@ -336,12 +400,20 @@ var TBLCalendar = (function () {
     if(rover.getId()===direct.getId())throw new Error('Calendar IDs must be different');
     return [{cal:rover,source:'Rover'},{cal:direct,source:'Direct'}];
   }
+  function requestEvents(c){
+    var rover=getConfiguredCalendar(c.TBL_ROVER_CALENDAR_ID,'Rover');
+    var now=new Date(),from=new Date(now.getTime()-40*86400000),to=new Date(now.getTime()+100*86400000);
+    return rover.getEvents(from,to).filter(function(e){
+      var parsed=parseTitle(e.getTitle());return !parsed.error&&parsed.roverSimple&&parsed.isRequest;
+    }).map(function(e){return {event:e};});
+  }
   function eventsInWindow(c) {
     var now=new Date(),from=new Date(now.getTime()-40*86400000),to=new Date(now.getTime()+100*86400000);
     var out=[];
     calendarSources(c).forEach(function(s){
       s.cal.getEvents(from,to).forEach(function(e){
-        if(parseTitle(e.getTitle()).error)return;
+        var p=parseTitle(e.getTitle());
+        if(p.error||p.isRequest||(p.roverSimple&&s.source!=='Rover'))return;
         out.push({event:e,source:s.source,calendarId:s.cal.getId(),key:s.cal.getId()+'|'+e.getId()});
       });
     });
@@ -432,7 +504,7 @@ var TBLCalendar = (function () {
       // Large changes to subscribed calendars should not mass-create bookings.
       if(unseen.length>10)throw new Error('Too many new/review events: manual check required');
       var context={customers:rows(c.CUSTOMERS_DATA_SOURCE_ID,c),pets:rows(c.DOGS_DATA_SOURCE_ID,c),
-        bookings:rows(c.BOOKINGS_DATA_SOURCE_ID,c),aliases:verifiedAliases()};
+        bookings:rows(c.BOOKINGS_DATA_SOURCE_ID,c),aliases:verifiedAliases(),requests:requestEvents(c)};
       var created=0,review=0,skipped=0;
       unseen.forEach(function(e){
         if(index[e.key] && index[e.key].state==='BASELINE'){skipped++;return;}
@@ -446,7 +518,7 @@ var TBLCalendar = (function () {
           skipped++;return;
         }
         var ctx={customers:context.customers,pets:context.pets,bookings:context.bookings,
-          aliases:context.aliases,calendarId:e.calendarId};
+          aliases:context.aliases,requests:context.requests,calendarId:e.calendarId};
         var checked=evaluate(e.event,ctx,e.source);
         if(checked.action==='EXISTING_REVIEW'||checked.reason==='EXACT_EVENT_KEY_ALREADY_LINKED'){
           recordRegistry(sh,index,e.key,'EXISTING','',checked.reason);skipped++;return;
@@ -457,7 +529,7 @@ var TBLCalendar = (function () {
         // Fail closed after two creates in any given scheduled run.
         if(created>=2){recordRegistry(sh,index,e.key,'REVIEW','', 'WRITE_LIMIT_REACHED');review++;return;}
         var parsed=parseTitle(e.event.getTitle());
-        var pair=matchProfileWithAliases(parsed,context.customers,context.pets,context.aliases);
+        var pair=resolvePair(e.event,ctx,e.source);
         if(pair.state!=='MATCHED'){
           recordRegistry(sh,index,e.key,'REVIEW','',pair.reason);review++;return;
         }
@@ -480,7 +552,8 @@ var TBLCalendar = (function () {
   }
   return {runCalendarDryRun:runCalendarDryRun,runCalendarSafeWriteOnce:runCalendarSafeWriteOnce,
     baselineCalendarBookings:baselineCalendarBookings,runCalendarAutoSync:runCalendarAutoSync,
-    parseTitle:parseTitle,source:source,ownerComparison:ownerComparison,eventDates:eventDates};
+    parseTitle:parseTitle,source:source,ownerComparison:ownerComparison,eventDates:eventDates,
+    requestDetails:requestDetails,resolveRoverOwner:resolveRoverOwner,resolvePair:resolvePair};
 })();
 function calendarDryRun() {return TBLCalendar.runCalendarDryRun();}
 
