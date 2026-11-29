@@ -56,3 +56,87 @@ test('all-day UTC date boundaries preserve calendar dates', () => {
   const result = js(context.TBLCalendar.eventDates(fake));
   assert.deepEqual(result,{kind:'ALL_DAY',start:'2027-03-10',end:'2027-03-12',startTime:'',endTime:'',endExclusive:'2027-03-13'});
 });
+
+
+function timedEvent(title,start,end,description='',id='fictional-confirmed-01'){
+ return {getTitle:()=>title,getDescription:()=>description,getId:()=>id,
+   isAllDayEvent:()=>false,getStartTime:()=>new Date(start),getEndTime:()=>new Date(end),
+   isRecurringEvent:()=>false};
+}
+function requestEvent(title,description,start='2027-01-15',exclusiveEnd='2027-01-20'){
+ return {getTitle:()=>title,getDescription:()=>description,getId:()=> 'fictional-request-01',
+  isAllDayEvent:()=>true,getAllDayStartDate:()=>new Date(start+'T00:00:00Z'),
+  getAllDayEndDate:()=>new Date(exclusiveEnd+'T00:00:00Z')};
+}
+function withDates(){
+ const context={console,Utilities:{formatDate:(d,tz,pattern)=>{
+   if(tz==='UTC')return d.toISOString().slice(0,10);
+   const dt=new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(d);
+   const obj=Object.fromEntries(dt.map(p=>[p.type,p.value]));
+   const date=obj.year+'-'+obj.month+'-'+obj.day;
+   if(pattern==='yyyy-MM-dd')return date;
+   // These test fixtures are January (PST); do not use this utility for arbitrary offsets.
+   return date+'T'+obj.hour+':'+obj.minute+':'+obj.second+'-08:00';
+ }}};
+ vm.createContext(context);vm.runInContext(script,context);return context.TBLCalendar;
+}
+const roverApp=withDates();
+const requestDescription='Fictional Faye F. has sent you a booking request Boarding 4 nights Juniper (85 lbs, German Shepherd Dog) Starts Friday, January 15 from 8:30 AM Ends Tuesday, January 19 from 8:30 AM https://www.rover.com/account/conversations/FICTIONAL/';
+const confirmed=timedEvent('Juniper: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z','https://r.rover.com/fictional');
+const request=requestEvent('Juniper: Boarding request',requestDescription);
+test('Rover simple title is recognized without owner',()=>{
+ const p=app.parseTitle('Juniper: Boarding');
+ assert.equal(p.dog,'Juniper');assert.equal(p.owner,'');assert.equal(p.service,'Boarding');
+ assert.equal(p.roverSimple,true);assert.equal(p.isRequest,false);
+});
+test('Rover simple request title is recognized but never confirmed',()=>{
+ const p=app.parseTitle('Juniper: Boarding request');
+ assert.equal(p.isRequest,true);assert.equal(p.roverSimple,true);
+});
+test('request description extracts precise local booking times',()=>{
+ const d=roverApp.requestDetails(requestDescription,roverApp.eventDates(request));
+ assert.equal(d.owner,'Fictional Faye F.');
+ assert.equal(d.start,'2027-01-15T08:30');
+ assert.equal(d.end,'2027-01-19T08:30');
+});
+test('confirmed booking resolves one matching Rover request',()=>{
+ const result=roverApp.resolveRoverOwner(confirmed,app.parseTitle(confirmed.getTitle()),[{event:request}]);
+ assert.equal(result.parsed.owner,'Fictional Faye F.');
+ assert.equal(result.parsed.dog,'Juniper');
+});
+test('missing request blocks anonymous Rover booking',()=>{
+ const result=roverApp.resolveRoverOwner(confirmed,app.parseTitle(confirmed.getTitle()),[]);
+ assert.equal(result.reason,'MATCHING_ROVER_REQUEST_MISSING');
+});
+test('multiple matching requests block auto-create',()=>{
+ const result=roverApp.resolveRoverOwner(confirmed,app.parseTitle(confirmed.getTitle()),[{event:request},{event:request}]);
+ assert.equal(result.reason,'MULTIPLE_MATCHING_ROVER_REQUESTS');
+});
+test('one-minute difference blocks request association',()=>{
+ const different=timedEvent('Juniper: Boarding','2027-01-15T16:31:00Z','2027-01-19T16:30:00Z');
+ const result=roverApp.resolveRoverOwner(different,app.parseTitle(different.getTitle()),[{event:request}]);
+ assert.equal(result.reason,'MATCHING_ROVER_REQUEST_MISSING');
+});
+test('wrong animal name or service blocks pairing',()=>{
+ for(const title of ['Clover: Boarding','Juniper: Daycare']){
+  const other=timedEvent(title,'2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+  assert.equal(roverApp.resolveRoverOwner(other,app.parseTitle(title),[{event:request}]).reason,'MATCHING_ROVER_REQUEST_MISSING');
+ }
+});
+test('request cannot become a booking by itself',()=>{
+ const result=roverApp.resolvePair(request,{requests:[{event:request}]},'Rover');
+ assert.equal(result.reason,'REQUEST_NOT_CONFIRMED');
+});
+test('short Rover title on Direct calendar is rejected',()=>{
+ const result=roverApp.resolvePair(confirmed,{requests:[{event:request}]},'Direct');
+ assert.equal(result.reason,'ROVER_TITLE_OUTSIDE_ROVER_CALENDAR');
+});
+test('missing owner in Notion remains review, not auto-create',()=>{
+ const result=roverApp.resolvePair(confirmed,{requests:[{event:request}],pets:[],customers:[],aliases:[]},'Rover');
+ assert.equal(result.state,'NEEDS_REVIEW');
+ assert.equal(result.reason,'PET_NOT_FOUND');
+});
+test('request date mismatch is detected',()=>{
+ const wrong='Fictional Faye F. has sent you a booking request Boarding Starts Friday, January 16 from 8:30 AM Ends Tuesday, January 19 from 8:30 AM';
+ assert.equal(roverApp.requestDetails(wrong,roverApp.eventDates(request)).error,'REQUEST_DATES_MISMATCH');
+});
