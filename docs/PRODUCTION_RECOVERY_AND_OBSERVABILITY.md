@@ -10,7 +10,7 @@
 - The provided production snapshot has TWO full `var TBLCalendar = (function(){...})();` declarations: one in `CalendarSync.gs` (old v0.6), another pasted inside `CalendarTriggerAuto.gs` (v0.7). Both contain Calendar public functions. This is **not** a safe deployed state, regardless of which version currently appears to execute.
 - Intake `Code.gs` was repaired privately from a missing `handleFormSubmit` reference to `onFormSubmit`; the exact live full file must be re-exported before any deployment. Do not overwrite this repair with older GitHub code.
 - Production sheet already has 8 baseline registry rows. Preserve their content, keys and `TBL_AUTO_SYNC_BASELINED_AT`; never re-baseline, delete or re-key Registry.
-- Existing data examples are for private acceptance only: Rover's Clarkie January 15–19, 2027; Direct Gigi November 30–December 15, 2026. Neither belongs in public source, test fixtures, or GitHub issues.
+- Private production acceptance cases must be referenced only by anonymous case IDs in this public document. Actual customer/pet names and event dates remain in private verification notes.
 
 ## Non-negotiable invariants
 
@@ -78,8 +78,8 @@
 
 ### Gate E — Production READ-ONLY acceptance
 1. Run `calendarDryRun()` and compare flagged Rover events and Direct events; review redacted report privately.
-2. Clarkie: exactly one request-to-final match or an explicit, actionable reason why not. Alias verification may still be needed.
-3. Gigi: remains Direct Boarding; review the existing `POSSIBLE_OVERLAPPING_BOOKING`, do not force creation.
+2. Rover private case R1: exactly one request-to-final match or an explicit, actionable reason why not. Alias verification may still be needed.
+3. Direct private case D1: remains Direct Boarding; review any `POSSIBLE_OVERLAPPING_BOOKING`, do not force creation.
 4. Check queue + email, health heartbeat monitor, no Notion mutation, and no duplicate queue rows after repeated runs.
 5. **Exit criterion:** operator can see and resolve every meaningful failure, not just `REVIEW` in a hidden tab.
 
@@ -113,7 +113,7 @@
 | Current live complete code backup | NOT YET VERIFIED | Must read fresh Apps Script export |
 | Review Queue / email / independent monitor | DESIGN ONLY | No live changes |
 | Production deployment | NOT STARTED | Requires all relevant gates |
-| Clarkie reconciliation | NOT STARTED | No Notion write authorized |
+| Private Rover case reconciliation | NOT STARTED | No Notion write authorized |
 
 ## Why this is operationally feasible
 
