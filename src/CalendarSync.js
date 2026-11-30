@@ -120,13 +120,13 @@ var TBLCalendar = (function () {
   // This inference is safe only for one Dog Profile, one linked parent and one
   // customer with that exact first-name-only profile. Never infer the surname.
   function uniqueRoverInitialMatch(parsed,customers,pets) {
-    var display=norm(parsed.owner).match(/^([^\\s.]+)\\s+([a-z])\\.$/);
+    var display=String(parsed.owner||'').normalize('NFKC').trim().match(/^([\p{L}]+)\s+([\p{L}])\.$/u);
     if(!display)return null;
     var dogMatches=pets.filter(function(p){return norm(plain(p.properties.Name))===norm(parsed.dog);});
     if(dogMatches.length!==1)return null;
     var linked=rel(dogMatches[0].properties['Dog Parent(s)']);
     if(linked.length!==1)return null;
-    var first=display[1];
+    var first=norm(display[1]);
     var customerMatches=customers.filter(function(c){return norm(plain(c.properties.Name))===first;});
     if(customerMatches.length!==1||uid(customerMatches[0].id)!==linked[0])return null;
     return {state:'MATCHED',pet:dogMatches[0],customer:customerMatches[0]};
