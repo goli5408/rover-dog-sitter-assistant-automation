@@ -199,3 +199,60 @@ test('all-day booking does not accept request description with conflicting expli
  const result=roverApp.resolveRoverOwner(finalized,app.parseTitle(finalized.getTitle()),[{event:conflict}]);
  assert.equal(result.reason,'MATCHING_ROVER_REQUEST_MISSING');
 });
+
+
+function customer(id,name){
+ return {id,properties:{Name:{type:'title',title:[{plain_text:name}]}}};
+}
+function dog(id,name,owners){
+ return {id,properties:{Name:{type:'title',title:[{plain_text:name}]},
+  'Dog Parent(s)':{relation:owners.map(x=>({id:x}))}}};
+}
+const idA='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const idB='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const idC='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const idD='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const identityCtx=(customers,pets)=>({customers,pets,aliases:[],requests:[]});
+test('Rover first name plus surname initial matches unique linked first-only intake owner',()=>{
+ const ev=timedEvent('Clover / Faye L.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+ const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye')],[dog(idB,'Clover',[idA])]),'Rover');
+ assert.equal(result.state,'MATCHED');
+ assert.equal(result.customer.id,idA);
+});
+test('Rover first name and initial supports case and whitespace variations',()=>{
+ const ev=timedEvent('Clover / fAyE   l.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+ assert.equal(roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye')],[dog(idB,'Clover',[idA])]),'Rover').state,'MATCHED');
+});
+test('Rover inferred identity rejects same-named dogs',()=>{
+ const ev=timedEvent('Clover / Faye L.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+ const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye')],[dog(idB,'Clover',[idA]),dog(idC,'Clover',[idA])]),'Rover');
+ assert.equal(result.state,'NEEDS_REVIEW');
+});
+test('Rover inferred identity rejects more than one dog parent',()=>{
+ const ev=timedEvent('Clover / Faye L.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+ const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye'),customer(idD,'Nora')],[dog(idB,'Clover',[idA,idD])]),'Rover');
+ assert.equal(result.state,'NEEDS_REVIEW');
+});
+test('Rover inferred identity rejects duplicate first-only customer profiles',()=>{
+ const ev=timedEvent('Clover / Faye L.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+ const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye'),customer(idD,'Faye')],[dog(idB,'Clover',[idA])]),'Rover');
+ assert.equal(result.state,'NEEDS_REVIEW');
+});
+test('Rover inferred identity rejects unrelated linked customer',()=>{
+ const ev=timedEvent('Clover / Faye L.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+ const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye'),customer(idD,'Nora')],[dog(idB,'Clover',[idD])]),'Rover');
+ assert.equal(result.state,'NEEDS_REVIEW');
+});
+test('Rover inferred identity rejects calendar owner not in exact First Initial. form',()=>{
+ for(const owner of ['Faye Lane','Faye L','Faye L. Extra','Fran L.']){
+  const ev=timedEvent('Clover / '+owner+': Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z');
+  const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye')],[dog(idB,'Clover',[idA])]),'Rover');
+  assert.equal(result.state,'NEEDS_REVIEW',owner);
+ }
+});
+test('Direct booking never uses Rover first name plus initial inference',()=>{
+ const ev=timedEvent('Clover / Faye L.: Boarding','2027-01-15T16:30:00Z','2027-01-19T16:30:00Z','Source: Direct');
+ const result=roverApp.resolvePair(ev,identityCtx([customer(idA,'Faye')],[dog(idB,'Clover',[idA])]),'Direct');
+ assert.equal(result.state,'NEEDS_REVIEW');
+ assert.equal(result.reason,'OWNER_ALIAS_UNVERIFIED');
+});
