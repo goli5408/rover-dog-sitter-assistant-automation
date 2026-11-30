@@ -39,3 +39,22 @@ test('auto sync retains critical write guards', () => {
     assert.ok(code.includes(marker), 'Missing safety guard: ' + marker);
   }
 });
+
+test('production build script maps modules to real spreadsheet-bound Apps Script file names', () => {
+ const builder=fs.readFileSync(path.join(root,'scripts','build.cjs'),'utf8');
+ for(const mapping of [
+  "'Code.js': 'Code.js'",
+  "'CalendarSync.js': 'CalendarSync.js'",
+  "'CalendarTriggerMonitor.js': 'CalendarTrigger.js'",
+  "'CalendarTriggerAuto.js': 'CalendarTriggerAuto.js'"]){
+  assert.ok(builder.includes(mapping),'Missing production artifact mapping: '+mapping);
+ }
+ assert.doesNotMatch(read('CalendarTriggerAuto'),/^\s*var\s+TBLCalendar\s*=/m);
+});
+
+test('Forms trigger retains live repaired onFormSubmit export and public wrapper', () => {
+ const code=read('Code');
+ assert.match(code,/return\s*\{onFormSubmit\s*:\s*onFormSubmit\s*,/);
+ assert.match(code,/^function onFormSubmit\(e\)\s*\{return TBL\.onFormSubmit\(e\);\}/m);
+ assert.doesNotMatch(code,/handleFormSubmit\s*:\s*handleFormSubmit/);
+});
