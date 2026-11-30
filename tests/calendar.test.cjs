@@ -157,3 +157,45 @@ test('unverifiable iCal creation timestamps must enter review',()=>{
  }
  assert.equal(app.creationDecision({getDateCreated:()=>new Date('2026-11-10T00:00:00Z')},''),'REVIEW');
 });
+
+test('Rover finalized all-day booking matches unique all-day request by date',()=>{
+ const finalized=requestEvent('Juniper: Boarding','https://www.rover.com/example');
+ const result=roverApp.resolveRoverOwner(finalized,app.parseTitle(finalized.getTitle()),[{event:request}]);
+ assert.equal(result.parsed.owner,'Fictional Faye F.');
+ assert.equal(result.parsed.dog,'Juniper');
+});
+test('all-day booking without clock times still validates request owner and date range',()=>{
+ const finalized=requestEvent('Juniper: Boarding','');
+ const noTimes=requestEvent('Juniper: Boarding request',
+  'Fictional Faye F. has sent you a booking request Boarding 4 nights Juniper');
+ const details=roverApp.requestDetails(noTimes.getDescription(),roverApp.eventDates(noTimes));
+ assert.equal(details.owner,'Fictional Faye F.');
+ assert.equal(details.dateOnly,true);
+ const result=roverApp.resolveRoverOwner(finalized,app.parseTitle(finalized.getTitle()),[{event:noTimes}]);
+ assert.equal(result.parsed.owner,'Fictional Faye F.');
+});
+test('all-day booking rejects mismatched request end day',()=>{
+ const finalized=requestEvent('Juniper: Boarding','');
+ const different=requestEvent('Juniper: Boarding request',requestDescription,'2027-01-15','2027-01-21');
+ const result=roverApp.resolveRoverOwner(finalized,app.parseTitle(finalized.getTitle()),[{event:different}]);
+ assert.equal(result.reason,'MATCHING_ROVER_REQUEST_MISSING');
+});
+test('all-day booking still rejects multiple matching requests',()=>{
+ const finalized=requestEvent('Juniper: Boarding','');
+ const result=roverApp.resolveRoverOwner(finalized,app.parseTitle(finalized.getTitle()),[{event:request},{event:request}]);
+ assert.equal(result.reason,'MULTIPLE_MATCHING_ROVER_REQUESTS');
+});
+test('all-day Rover booking with one request still requires verified pet owner',()=>{
+ const finalized=requestEvent('Juniper: Boarding','');
+ const result=roverApp.resolvePair(finalized,
+   {requests:[{event:request}],customers:[],pets:[],aliases:[]},'Rover');
+ assert.equal(result.state,'NEEDS_REVIEW');
+ assert.equal(result.reason,'PET_NOT_FOUND');
+});
+test('all-day booking does not accept request description with conflicting explicit dates',()=>{
+ const finalized=requestEvent('Juniper: Boarding','');
+ const conflict=requestEvent('Juniper: Boarding request',
+  'Fictional Faye F. has sent you a booking request Boarding Starts Friday, January 16 from 8:30 AM Ends Tuesday, January 19 from 8:30 AM');
+ const result=roverApp.resolveRoverOwner(finalized,app.parseTitle(finalized.getTitle()),[{event:conflict}]);
+ assert.equal(result.reason,'MATCHING_ROVER_REQUEST_MISSING');
+});
