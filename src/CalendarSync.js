@@ -493,7 +493,8 @@ var TBLCalendar = (function () {
     var cutoff=Date.parse(String(cutoffIso||''));
     if(!Number.isFinite(cutoff))return 'REVIEW';
     var created=event && typeof event.getDateCreated==='function' ? event.getDateCreated() : null;
-    if(!(created instanceof Date) || !Number.isFinite(created.getTime()))return 'REVIEW';
+    if(!created || Object.prototype.toString.call(created)!=='[object Date]' ||
+       !Number.isFinite(created.getTime()))return 'REVIEW';
     return created.getTime()<cutoff?'BASELINE':'NEW';
   }
   function runCalendarAutoSync() {
