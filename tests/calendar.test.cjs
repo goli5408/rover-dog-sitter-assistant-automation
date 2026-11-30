@@ -140,3 +140,20 @@ test('request date mismatch is detected',()=>{
  const wrong='Fictional Faye F. has sent you a booking request Boarding Starts Friday, January 16 from 8:30 AM Ends Tuesday, January 19 from 8:30 AM';
  assert.equal(roverApp.requestDetails(wrong,roverApp.eventDates(request)).error,'REQUEST_DATES_MISMATCH');
 });
+
+test('new event with valid post-baseline creation timestamp is eligible for further checks',()=>{
+ const event={getDateCreated:()=>new Date('2026-11-10T00:00:00Z')};
+ assert.equal(app.creationDecision(event,'2026-11-09T00:00:00Z'),'NEW');
+});
+test('preexisting event is protected from automatic creation',()=>{
+ const event={getDateCreated:()=>new Date('2026-11-08T23:00:00Z')};
+ assert.equal(app.creationDecision(event,'2026-11-09T00:00:00Z'),'BASELINE');
+});
+test('unverifiable iCal creation timestamps must enter review',()=>{
+ for(const event of [{}, {getDateCreated:()=>null},
+    {getDateCreated:()=>new Date('invalid')},
+    {getDateCreated:()=> '2026-11-10T00:00:00Z'}]){
+  assert.equal(app.creationDecision(event,'2026-11-09T00:00:00Z'),'REVIEW');
+ }
+ assert.equal(app.creationDecision({getDateCreated:()=>new Date('2026-11-10T00:00:00Z')},''),'REVIEW');
+});
