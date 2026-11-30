@@ -8,8 +8,8 @@ The v0.8 patch in `src/CalendarSync.js` supports both conventions. It **does not
 ## Matching behavior
 - Request events do **not** create Notion bookings. They are context for the finalized event.
 - Rover's short title (`Dog: Service`) is accepted only from the explicitly configured Rover subscription calendar.
-- The finalized booking must be **timed**. Request must be on the same Rover calendar and include readable local clock times in the description.
-- Pet name, service, start **and** end calendar dates, and start **and** end local times must match exactly. Google Calendar all-day request end dates are converted from exclusive to inclusive first.
+- The finalized booking may be **TIMED** or **ALL_DAY**. A timed booking requires precise local clock times from the matching request; an all-day booking is matched by date span and does not invent pickup/drop-off clock times.
+- Pet name, service and start/end calendar dates must match exactly. For **TIMED** bookings, both local clock times must also match exactly; for **ALL_DAY** bookings, clock times are optional. Google Calendar all-day end dates are converted from exclusive to inclusive first.
 - Exactly one request must match; zero or multiple matching requests require review. No arbitrary tie-breaking.
 - An owner name parsed from the request is still checked against the existing Notion Customer/Dog relationship, including only explicitly verified aliases. Abbreviated owner names are **not** automatically treated as exact names.
 - The final booking event, not the request, supplies the stable `Calendar Event Key`; existing overlapping and keyed Notion bookings still block duplication.
@@ -29,6 +29,6 @@ Only fictional data belongs in public tests. Actual request descriptions contain
 7. A private, synthetic *new* Rover request/final event pair may be tested before automatic writes are considered reliable. No test should email, notify, or create a real Rover reservation.
 
 ## Current limitation
-The request description parser expects English phrasing of the form `<Owner> has sent you a booking request ... Starts Friday, January 15 from 8:30 AM Ends Tuesday, January 19 from 8:30 AM`. If Rover changes its email/calendar wording or omits clock times, the event goes to review instead of auto-creating. Daylight-saving offset conversion uses the actual timed event local timezone; date formatting is America/Los_Angeles, consistent with the existing project.
+The request description parser relies on English owner phrasing of the form `<Owner> has sent you a booking request ... Starts Friday, January 15 from 8:30 AM Ends Tuesday, January 19 from 8:30 AM`. If Rover changes its wording and an owner cannot be identified uniquely, the event goes to review instead of auto-creating. An ALL_DAY finalized event can match a request without clock times, but **not** without a unique request owner and verified Notion customer/dog relation. The current matcher requires the request and finalized event to have the same calendar date boundaries. Daylight-saving offset conversion uses the actual timed event local timezone; date formatting is America/Los_Angeles, consistent with the existing project.
 
 The bulk automatic scan remains bounded (past 40 / future 100 days), max two creates per run, and conservative matching/fail-closed safeguards are preserved.
