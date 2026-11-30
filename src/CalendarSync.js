@@ -144,7 +144,11 @@ var TBLCalendar = (function () {
     var d=String(description||'');
     var who=d.match(/(?:^|\s)([\p{L}][\p{L}\p{M}\s.'’-]{0,85}?)\s+has sent you a booking request\b/iu);
     var times=d.match(/\bStarts?\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+([A-Za-z]+)\s+(\d{1,2})\s+from\s+(\d{1,2}:\d{2}\s*[AP]M)\s+Ends?\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+([A-Za-z]+)\s+(\d{1,2})\s+from\s+(\d{1,2}:\d{2}\s*[AP]M)/i);
-    if(!who||!times)return {error:'REQUEST_DETAILS_MISSING'};
+    if(!who)return {error:'REQUEST_OWNER_MISSING'};
+    // The request event's all-day boundaries are the authoritative date range.
+    // A description without clock times can still identify its owner. If a
+    // dated interval IS present, however, it must agree with those boundaries.
+    if(!times)return {owner:who[1].trim(),start:'',end:'',dateOnly:true};
     var months={'january':1,'february':2,'march':3,'april':4,'may':5,'june':6,
       'july':7,'august':8,'september':9,'october':10,'november':11,'december':12};
     function sameDay(label,day,iso){
@@ -166,9 +170,12 @@ var TBLCalendar = (function () {
     if(!parsed.roverSimple)return {parsed:parsed};
     if(parsed.isRequest)return {reason:'REQUEST_NOT_CONFIRMED'};
     var dates=eventDates(ev);
-    // A finalized booking must contain precise times to match the request safely.
-    if(dates.kind!=='TIMED')return {reason:'ROVER_BOOKING_TIME_MISSING'};
-    var start=dates.startTime.slice(0,16),end=dates.endTime.slice(0,16);
+    // Rover subscribed calendar finalized entries may be all-day. Date-only
+    // entries are allowed, but still need one matching request and verified
+    // customer/pet identity; never synthesize pickup/drop-off times.
+    var dateOnly=dates.kind==='ALL_DAY';
+    var start=dateOnly?'':dates.startTime.slice(0,16),
+        end=dateOnly?'':dates.endTime.slice(0,16);
     var matches=[];
     (requests||[]).forEach(function(request){
       var p=parseTitle(request.event.getTitle());
@@ -177,7 +184,9 @@ var TBLCalendar = (function () {
       if(rd.start!==dates.start||rd.end!==dates.end)return;
       var details=requestDetails(request.event.getDescription(),rd);
       if(details.error)return;
-      if(details.start===start&&details.end===end)matches.push(details);
+      // For timed bookings, do not relax matching when request clock times are
+      // absent. For ALL_DAY, compare calendar date boundaries only.
+      if(dateOnly||(details.start===start&&details.end===end))matches.push(details);
     });
     if(matches.length!==1)return {reason:matches.length?'MULTIPLE_MATCHING_ROVER_REQUESTS':'MATCHING_ROVER_REQUEST_MISSING'};
     return {parsed:{dog:parsed.dog,owner:matches[0].owner,service:parsed.service,isRequest:false}};
