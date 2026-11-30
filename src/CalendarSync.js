@@ -116,7 +116,22 @@ var TBLCalendar = (function () {
         customerId:uid(v[5]), petId:uid(v[6])};
     }).filter(function(a){return a.verified&&a.alias&&a.customerId&&a.petId;});
   }
-  function matchProfileWithAliases(parsed,customers,pets,aliases) {
+  // Rover formats owners as "First L." while intake may store "First".
+  // This inference is safe only for one Dog Profile, one linked parent and one
+  // customer with that exact first-name-only profile. Never infer the surname.
+  function uniqueRoverInitialMatch(parsed,customers,pets) {
+    var display=norm(parsed.owner).match(/^([^\\s.]+)\\s+([a-z])\\.$/);
+    if(!display)return null;
+    var dogMatches=pets.filter(function(p){return norm(plain(p.properties.Name))===norm(parsed.dog);});
+    if(dogMatches.length!==1)return null;
+    var linked=rel(dogMatches[0].properties['Dog Parent(s)']);
+    if(linked.length!==1)return null;
+    var first=display[1];
+    var customerMatches=customers.filter(function(c){return norm(plain(c.properties.Name))===first;});
+    if(customerMatches.length!==1||uid(customerMatches[0].id)!==linked[0])return null;
+    return {state:'MATCHED',pet:dogMatches[0],customer:customerMatches[0]};
+  }
+  function matchProfileWithAliases(parsed,customers,pets,aliases,calendarSource) {
     var matches=[];
     pets.forEach(function(p){
       var pid=uid(p.id);
@@ -134,6 +149,11 @@ var TBLCalendar = (function () {
     });
     if(matches.length===1)return {state:'MATCHED',pet:matches[0].pet,customer:matches[0].customer};
     if(matches.length>1)return {state:'NEEDS_REVIEW',reason:'AMBIGUOUS_OWNER_PET_PAIR'};
+    // Do not change Direct matching; only Rover has the First + initial convention.
+    if(calendarSource==='Rover'){
+      var inferred=uniqueRoverInitialMatch(parsed,customers,pets);
+      if(inferred)return inferred;
+    }
     var standard=matchProfile(parsed,customers,pets);
     return standard.state==='MATCHED'?standard:{state:'NEEDS_REVIEW',reason:standard.reason};
   }
@@ -201,7 +221,7 @@ var TBLCalendar = (function () {
       if(resolved.reason)return {state:'NEEDS_REVIEW',reason:resolved.reason};
       parsed=resolved.parsed;
     }
-    return matchProfileWithAliases(parsed,ctx.customers,ctx.pets,ctx.aliases||[]);
+    return matchProfileWithAliases(parsed,ctx.customers,ctx.pets,ctx.aliases||[],calendarSource);
   }
   function localDate(d) {return Utilities.formatDate(d,'America/Los_Angeles','yyyy-MM-dd');}
   function localDateTime(d) {return Utilities.formatDate(d,'America/Los_Angeles',"yyyy-MM-dd'T'HH:mm:ssXXX");}
