@@ -36,29 +36,29 @@ test('rich text splits to Notion per-object character limit',()=>{
  assert.equal(parts.length,3);
  assert.ok(parts.every(x=>x.text.content.length<=2000));
 });
-test('maps questions to separate Notion properties',()=>{
- const props=m.structuredCare({
-  "What is their usual potty schedule, and do they show any specific signs when they need to go out?":'Every 4 hours',
-  'How much should I give your paws per meal?':'1 cup',
-  'Can I give your dog treats':'Yes',
-  'Drop-off date':'2026-11-08',
-  'Pick-up date':'2026-11-10'
- });
- assert.equal(props['Potty Routine'].rich_text[0].text.content,'Every 4 hours');
- assert.equal(props['Meal Portions'].rich_text[0].text.content,'1 cup');
- assert.equal(props['Treats Allowed'].rich_text[0].text.content,'Yes');
- assert.equal(Object.keys(props).length,3);
- assert.equal(JSON.stringify(props).includes('2026-11'),false);
- assert.equal(props['Care Instructions'],undefined);
+test('v3 Dog Profile schema only contains approved seven properties',()=>{
+ const schema=m.dogProfileSchema();
+ assert.deepEqual(Object.keys(schema).sort(),[
+  'Name','Dog Parent(s)','Gender','Age','Breed','Files & media','Intake Status'
+ ].sort());
+ assert.equal(schema.Age,'number');
+ assert.equal(schema['Files & media'],'files');
+ assert.equal(schema['Intake Status'],'select');
 });
-test('empty answers are omitted, never overwrite verified values',()=>{
- const props=m.structuredCare({'How much should I give your paws per meal?':'   '});
- assert.equal(Object.keys(props).length,0);
+test('v3 does not write care instructions or per-booking belongings into Dog Profile',()=>{
+ const src=fs.readFileSync(__dirname + '/../src/Code.js','utf8');
+ assert.ok(!src.includes('INTAKE_FIELDS'));
+ assert.ok(!src.includes('Items to Bring'));
+ assert.ok(!src.includes('structuredCare('));
+ assert.ok(!src.includes('careConflicts('));
+ assert.match(src,/function createPet\(name, customerId, cfg\)/);
+ assert.match(src,/function updatePet\(id, cfg\)/);
 });
-test('reports conflicting structured values by property name',()=>{
- const existing={properties:{'Meal Portions':{type:'rich_text',rich_text:[{plain_text:'1 cup'}]}}};
- const changed={'Meal Portions':{rich_text:[{type:'text',text:{content:'2 cups'}}]}};
- assert.deepEqual(Array.from(m.careConflicts(existing,changed)),['Meal Portions']);
+test('completed prior intake records cannot replay after schema upgrade',()=>{
+ const src=fs.readFileSync(__dirname + '/../src/Code.js','utf8');
+ assert.match(src,/previous && previous\.state === 'COMPLETED'/);
+ assert.doesNotMatch(src,/previous\.version === SCHEMA_VERSION\) return \{state:'SKIPPED'/);
+ assert.match(src,/prev\.version===SCHEMA_VERSION/);
 });
 test('communication preference maps to Customer select, not pet',()=>{
  assert.equal(m.customerPreference({'Communication Style':'Minimal'}),'Minimal');
