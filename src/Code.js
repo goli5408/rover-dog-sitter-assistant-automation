@@ -8,22 +8,13 @@ var TBL = (function () {
   var VERSION = '2025-09-03';
   var LOG_TAB = '_Intake Sync Log';
   var REQUIRED = ["Timestamp", "Dog's name", "Phone number", "Owner's name"];
-  // Intake questions map to independent Notion properties; deprecated booking dates are ignored.
-  var SCHEMA_VERSION = 'structured-v4';
-  var INTAKE_FIELDS = [
-    ["What is their usual potty schedule, and do they show any specific signs when they need to go out?", 'Potty Routine'],
-    ['How much should I give your paws per meal?', 'Meal Portions'],
-    ['Can I give your dog treats', 'Treats Allowed'],
-    ['If your paws require any additional feedings beyond breakfast and dinner, please specify the details.', 'Additional Feeding'],
-    ['Can your dog be left home alone?', 'Home Alone'],
-    ['Are your paws comfortable with a car ride?', 'Car Rides'],
-    ['Do your paws enjoy visiting dog parks and socializing with other dogs?', 'Dog Socialization'],
-    ['Anything I should be careful about?', 'Safety Notes'],
-    ['Does your paws have any allergies, medical conditions, injuries, or physical limitations?', 'Medical & Allergies'],
-    ['What will you be bringing with you?', 'Items to Bring'],
-    ["Anything else you’re leaving with me?", 'Other Belongings'],
-    ['Other', 'Other Care Notes']
-  ];
+  // v3: Google Form / Sheet remains the care-instructions system of record.
+  // This sync only maintains customer identity, dog identity and intake status.
+  // No age, gender, breed or media values are inferred from questionnaire answers.
+  var SCHEMA_VERSION = 'identity-v3';
+  var DOG_PROFILE_SCHEMA = {Name:'title', 'Dog Parent(s)':'relation',
+    Gender:'select', Age:'number', Breed:'rich_text',
+    'Files & media':'files', 'Intake Status':'select'};
   var COMM_PREF = {'standard':'Standard','more frequent':'More frequent','minimal':'Minimal'};
   function config() {
     var p = PropertiesService.getScriptProperties();
@@ -141,26 +132,9 @@ var TBL = (function () {
     REQUIRED.forEach(function (h) {if (!headers.includes(h)) throw new Error('Missing form question: ' + h);});
     return valuesByHeader;
   }
-  function structuredCare(form) {
-    var props = {};
-    INTAKE_FIELDS.forEach(function (mapping) {
-      var answer = String(form[mapping[0]] || '').trim();
-      // Empty answers must NOT erase previously verified care instructions.
-      if (answer) props[mapping[1]] = textProp(answer);
-    });
-    return props;
-  }
   function customerPreference(form) {
     var value = String(form['Communication Style'] || '').trim().toLowerCase();
     return COMM_PREF[value] || '';
-  }
-  function careConflicts(existing, careProps) {
-    var fields = Object.keys(careProps);
-    return fields.filter(function (name) {
-      var prior = plain(existing.properties[name]).trim();
-      var incoming = plain(careProps[name]).trim();
-      return prior && prior !== incoming;
-    });
   }
   function richText(content) {
     var out = [], limit = 1800;
@@ -179,13 +153,13 @@ var TBL = (function () {
     return notion('post', '/pages', {parent:{type:'data_source_id', data_source_id:cfg.customers},
       properties:props}, cfg);
   }
-  function createPet(name, customerId, careProps, cfg) {
-    var properties = Object.assign({Name:title(name),'Dog Parent(s)':{relation:[{id:customerId}]},
-      'Intake Status':{select:{name:'Completed'}}},careProps);
+  function createPet(name, customerId, cfg) {
+    var properties = {Name:title(name),'Dog Parent(s)':{relation:[{id:customerId}]},
+      'Intake Status':{select:{name:'Completed'}}};
     return notion('post','/pages',{parent:{type:'data_source_id',data_source_id:cfg.dogs}, properties:properties},cfg);
   }
-  function updatePet(id, careProps, cfg) {
-    var properties = Object.assign({'Intake Status':{select:{name:'Completed'}}},careProps);
+  function updatePet(id, cfg) {
+    var properties = {'Intake Status':{select:{name:'Completed'}}};
     return notion('patch','/pages/' + id,{properties:properties},cfg);
   }
   function updateCustomerDetails(id, phone, preference, cfg) {
@@ -239,7 +213,8 @@ var TBL = (function () {
       var key = fingerprint(ss.getId()+'|'+sh.getSheetId()+'|'+rowNumber+'|'+form.Timestamp);
       var ledger = logSheet(ss);
       var previous = ledgerEntry(ledger,key);
-      if (previous && previous.state === 'COMPLETED' && previous.version === SCHEMA_VERSION) return {state:'SKIPPED',reason:'Already processed'};
+      // Completed legacy versions stay completed; a schema upgrade must never replay historical submissions.
+      if (previous && previous.state === 'COMPLETED') return {state:'SKIPPED',reason:'Already processed'};
       var owner = String(form["Owner's name"] || '').trim();
       var pet = String(form["Dog's name"] || '').trim();
       var phone = String(form['Phone number'] || '').trim();
@@ -259,7 +234,6 @@ var TBL = (function () {
         writeLedger(ledger,key,rowNumber,'NEEDS_REVIEW',petMatch.review);
         return {state:'NEEDS_REVIEW',reason:petMatch.review};
       }
-      var careProps = structuredCare(form);
       var pref = customerPreference(form);
       var existing = petMatch.record;
       var phonePlan = phoneUpdateDecision(customers,ownerMatch.record,existing,owner,phone);
@@ -272,7 +246,7 @@ var TBL = (function () {
         if (!existing || !ownerMatch.record || !opts.expectedPetId || existing.id.replace(/-/g, '').toLowerCase() !== opts.expectedPetId)
           throw new Error('TEST_WRITE_BLOCKED: response does not match the approved existing pet ID');
       }
-      var conflicts = existing ? careConflicts(existing, careProps) : [];
+      var conflicts = [];
       var storedPref = ownerMatch.record ? plain(ownerMatch.record.properties['Communication Preference']).trim() : '';
       if (pref && storedPref && pref !== storedPref) conflicts.push('Communication Preference');
       if (conflicts.length) {
@@ -291,18 +265,18 @@ var TBL = (function () {
       if (cfg.dryRun) {
         writeLedger(ledger,key,rowNumber,'DRY_RUN',
           phonePlan.update ? 'Validated intake; existing customer phone would be filled; no Notion writes' :
-          'Validated structured intake; no Notion writes',existing ? existing.id : '');
+          'Validated identity-only intake v3; no Notion writes',existing ? existing.id : '');
         return {state:'DRY_RUN',operation:existing?'update':'create',customer:ownerMatch.record?'existing':'new',phoneAction:phonePlan.update?'fill':'none'};
       }
       var customer = ownerMatch.record || createCustomer(owner,phone,pref,cfg);
-      var petResult = existing ? updatePet(existing.id,careProps,cfg) : createPet(pet,customer.id,careProps,cfg);
+      var petResult = existing ? updatePet(existing.id,cfg) : createPet(pet,customer.id,cfg);
       // Apply safe phone fill and communication preference to Customers in one PATCH.
       // Keep already-recorded nonblank phones unchanged.
       if (ownerMatch.record && (phonePlan.update || (pref && !storedPref)))
         updateCustomerDetails(customer.id,phonePlan.update?phonePlan.phone:null,pref && !storedPref?pref:null,cfg);
       writeLedger(ledger,key,rowNumber,'COMPLETED',phonePlan.update ?
-        'Structured intake synchronized; verified blank customer phone filled' :
-        'Structured intake synchronized',petResult.id);
+        'Identity-only intake v3 synchronized; verified blank customer phone filled' :
+        'Identity-only intake v3 synchronized',petResult.id);
       return {state:'COMPLETED',operation:existing?'update':'create',phoneAction:phonePlan.update?'filled':'none'};
     } finally {lock.releaseLock();}
   }
@@ -345,7 +319,9 @@ var TBL = (function () {
       var f=formMap(sh,row);
       var key=fingerprint(ss.getId()+'|'+sh.getSheetId()+'|'+row+'|'+f.Timestamp);
       var prev=ledgerEntry(ledger,key);
-      if (!prev || prev.state==='DRY_RUN') {processRow(row);count++;}
+      // Prevent automatic replay of unlogged legacy form responses after v3 cutover.
+      // Only explicitly dry-run, v3-versioned rows may be retried here.
+      if (prev && prev.state==='DRY_RUN' && prev.version===SCHEMA_VERSION) {processRow(row);count++;}
     }
     return count;
   }
@@ -364,13 +340,16 @@ var TBL = (function () {
     var c=notion('get','/data_sources/'+cfg.customers,null,cfg);
     var d=notion('get','/data_sources/'+cfg.dogs,null,cfg);
     ['Name','Phone','Communication Preference'].forEach(function(k){if(!c.properties[k])throw new Error('Customer schema missing '+k);});
-    ['Name','Dog Parent(s)','Intake Status'].concat(INTAKE_FIELDS.map(function (x) {return x[1];})).forEach(function(k){if(!d.properties[k])throw new Error('Pet schema missing '+k);});
+    Object.keys(DOG_PROFILE_SCHEMA).forEach(function(k){
+      if(!d.properties[k] || d.properties[k].type!==DOG_PROFILE_SCHEMA[k])
+        throw new Error('Pet v3 schema missing/type mismatch: '+k);
+    });
     return 'Connection and schema OK. DRY_RUN='+cfg.dryRun;
   }
   return {onFormSubmit:onFormSubmit, dryRunLatest:dryRunLatest,testWriteLatest:testWriteLatest,retryPending:retryPending,
     installTrigger:installTrigger,testConnection:testConnection,
     _test:{findCustomer:findCustomer,findPet:findPet,normalizeName:normalizeName,
-      normalizePhone:normalizePhone,structuredCare:structuredCare,careConflicts:careConflicts,customerPreference:customerPreference,richText:richText,phoneUpdateDecision:phoneUpdateDecision}};
+      normalizePhone:normalizePhone,dogProfileSchema:function(){return Object.assign({},DOG_PROFILE_SCHEMA);},customerPreference:customerPreference,richText:richText,phoneUpdateDecision:phoneUpdateDecision}};
 })();
 
 // Apps Script menu-visible handlers must be top-level functions.
