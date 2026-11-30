@@ -489,6 +489,13 @@ var TBLCalendar = (function () {
     if(!created.id)throw new Error('Create response uncertain; check Notion before retrying');
     return created;
   }
+  function creationDecision(event,cutoffIso) {
+    var cutoff=Date.parse(String(cutoffIso||''));
+    if(!Number.isFinite(cutoff))return 'REVIEW';
+    var created=event && typeof event.getDateCreated==='function' ? event.getDateCreated() : null;
+    if(!(created instanceof Date) || !Number.isFinite(created.getTime()))return 'REVIEW';
+    return created.getTime()<cutoff?'BASELINE':'NEW';
+  }
   function runCalendarAutoSync() {
     var lock=LockService.getScriptLock();
     if(!lock.tryLock(10000))throw new Error('Another calendar sync is running');
@@ -510,12 +517,18 @@ var TBLCalendar = (function () {
         if(index[e.key] && index[e.key].state==='BASELINE'){skipped++;return;}
         // Calendar events created before baseline but absent from the moving
         // scan window are historical, not newly booked events.
-        var addedAt=e.event.getDateCreated&&e.event.getDateCreated();
-        var cutoff=p.getProperty('TBL_AUTO_SYNC_BASELINED_AT');
-        if(!index[e.key] && addedAt instanceof Date && !isNaN(addedAt.getTime()) && cutoff &&
-          addedAt.getTime()<new Date(cutoff).getTime()) {
-          recordRegistry(sh,index,e.key,'BASELINE','', 'PREEXISTING_EVENT_OUTSIDE_BASELINE_WINDOW');
-          skipped++;return;
+        // Imported iCal creation timestamps can be missing or unreliable.
+        // Unknown is REVIEW, never assumed new. Registry remains authoritative.
+        if(!index[e.key]) {
+          var creation=creationDecision(e.event,p.getProperty('TBL_AUTO_SYNC_BASELINED_AT'));
+          if(creation==='BASELINE') {
+            recordRegistry(sh,index,e.key,'BASELINE','', 'PREEXISTING_EVENT_OUTSIDE_BASELINE_WINDOW');
+            skipped++;return;
+          }
+          if(creation==='REVIEW') {
+            recordRegistry(sh,index,e.key,'REVIEW','', 'EVENT_CREATION_TIME_UNVERIFIED');
+            review++;return;
+          }
         }
         var ctx={customers:context.customers,pets:context.pets,bookings:context.bookings,
           aliases:context.aliases,requests:context.requests,calendarId:e.calendarId};
@@ -553,7 +566,8 @@ var TBLCalendar = (function () {
   return {runCalendarDryRun:runCalendarDryRun,runCalendarSafeWriteOnce:runCalendarSafeWriteOnce,
     baselineCalendarBookings:baselineCalendarBookings,runCalendarAutoSync:runCalendarAutoSync,
     parseTitle:parseTitle,source:source,ownerComparison:ownerComparison,eventDates:eventDates,
-    requestDetails:requestDetails,resolveRoverOwner:resolveRoverOwner,resolvePair:resolvePair};
+    requestDetails:requestDetails,resolveRoverOwner:resolveRoverOwner,resolvePair:resolvePair,
+    creationDecision:creationDecision};
 })();
 function calendarDryRun() {return TBLCalendar.runCalendarDryRun();}
 
