@@ -102,3 +102,35 @@ test('ambiguous duplicate customer names remain blocked',()=>{
  const c1=customer('c1','Alex Smith',null),c2=customer('c2','Alex Smith',null);
  assert.match(m.findCustomer([c1,c2],'Alex Smith','4155551212').review,/Multiple/);
 });
+
+test('fictional fixture requires exact identity, phone and test marker',()=>{
+ const valid={"Dog's name":"MapleTest","Owner's name":"Jordan Testwell",
+  "Phone number":"202-555-0147",
+  Other:"TEST SUBMISSION — Fictional data for Dog Profile v3 validation. Entered directly in Google Sheet, not through Google Form."};
+ assert.equal(m.fictionalTestRow(valid),true);
+ assert.equal(m.fictionalTestRow({...valid,"Dog's name":"AnotherDog"}),false);
+ assert.equal(m.fictionalTestRow({...valid,"Phone number":"202-555-0199"}),false);
+ assert.equal(m.fictionalTestRow({...valid,Other:""}),false);
+});
+test('fictional create blocks any preexisting matching customer or dog',()=>{
+ const form={"Dog's name":"MapleTest","Owner's name":"Jordan Testwell",
+  "Phone number":"2025550147",
+  Other:"TEST SUBMISSION — Fictional data for Dog Profile v3 validation."};
+ assert.equal(m.fictionalPreflight(form,[],[]).allowed,true);
+ assert.equal(m.fictionalPreflight(form,[customer('one','Jordan Testwell','2025550147')],[]).allowed,false);
+ assert.equal(m.fictionalPreflight(form,[customer('one','Another Name','2025550147')],[]).allowed,false);
+ assert.equal(m.fictionalPreflight(form,[],[pet('one','MapleTest',[])]).allowed,false);
+});
+test('manual fictional write requires explicit properties and does not disable global dry run',()=>{
+ const src=fs.readFileSync(__dirname + '/../src/Code.js','utf8');
+ assert.match(src,/TEST_CREATE_CONFIRM/);
+ assert.match(src,/TEST_CREATE_SPREADSHEET_ID/);
+ assert.match(src,/TEST_CREATE_ROW/);
+ assert.match(src,/CREATE_FICTIONAL_PAIR_ONCE/);
+ assert.match(src,/!cfg\.dryRun \|\| props\.getProperty\('DRY_RUN'\)!=='true'/);
+ assert.match(src,/props\.deleteProperty\('TEST_CREATE_CONFIRM'\)/);
+ assert.match(src,/writeLedger\(ledger,key,row,'PENDING'/);
+ assert.match(src,/writeLedger\(ledger,key,row,'WRITE_UNCERTAIN'/);
+ assert.match(src,/if \(fictionalTestRow\(form\)\) return \{state:'SKIPPED'/);
+ assert.match(src,/function testCreateFictionalDogOnce\(\) \{return TBL\.testCreateFictionalDogOnce\(\);\}/);
+});
