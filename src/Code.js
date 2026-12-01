@@ -390,6 +390,68 @@ var TBL = (function () {
       }
     } finally {lock.releaseLock();}
   }
+  // One-time, explicit new-customer intake validation. This function may write
+  // while the global form-submit pipeline stays DRY_RUN=true. Never a trigger.
+  function testWriteApprovedIntakeOnce() {
+    var lock=LockService.getScriptLock();
+    if(!lock.tryLock(30000))throw new Error('APPROVED_WRITE_BLOCKED: lock unavailable');
+    try {
+      var cfg=config(), props=PropertiesService.getScriptProperties();
+      var ss=SpreadsheetApp.getActiveSpreadsheet();
+      var row=Number(props.getProperty('APPROVED_ROW'));
+      var expectedSpreadsheet=String(props.getProperty('APPROVED_SPREADSHEET_ID')||'').trim();
+      var stamp=String(props.getProperty('APPROVED_TIMESTAMP')||'').trim();
+      var owner=String(props.getProperty('APPROVED_OWNER')||'').trim();
+      var pet=String(props.getProperty('APPROVED_DOG')||'').trim();
+      var phone=normalizePhone(props.getProperty('APPROVED_PHONE'));
+      if(props.getProperty('DRY_RUN')!=='true' || !cfg.dryRun)
+        throw new Error('APPROVED_WRITE_BLOCKED: keep DRY_RUN explicitly true');
+      if(props.getProperty('APPROVED_WRITE_CONFIRM')!=='WRITE_APPROVED_INTAKE_ONCE' ||
+         expectedSpreadsheet!==ss.getId() || !Number.isInteger(row) || row<2 ||
+         !stamp || !owner || !pet || !/^\\d{10}$/.test(phone))
+        throw new Error('APPROVED_WRITE_BLOCKED: missing or invalid one-time authorization');
+      // Consume approval before any external read/write.
+      props.deleteProperty('APPROVED_WRITE_CONFIRM');
+      var sh=ss.getSheetByName(cfg.sheetName);
+      if(!sh || row>sh.getLastRow())throw new Error('APPROVED_WRITE_BLOCKED: row unavailable');
+      var form=formMap(sh,row);
+      if(fictionalTestRow(form) ||
+         /TEST SUBMISSION/i.test(String(form.Other||'')) ||
+         String(form.Timestamp||'').trim()!==stamp ||
+         String(form["Owner's name"]||'').trim()!==owner ||
+         String(form["Dog's name"]||'').trim()!==pet ||
+         normalizePhone(form['Phone number'])!==phone)
+        throw new Error('APPROVED_WRITE_BLOCKED: row identity or timestamp mismatch');
+      var key=fingerprint(ss.getId()+'|'+sh.getSheetId()+'|'+row+'|'+form.Timestamp);
+      var ledger=logSheet(ss), prev=ledgerEntry(ledger,key);
+      if(prev && prev.state==='COMPLETED')return {state:'SKIPPED',reason:'Already processed'};
+      if(prev && (prev.state==='PENDING' || prev.state==='WRITE_UNCERTAIN'))
+        throw new Error('APPROVED_WRITE_BLOCKED: uncertain prior write; inspect Notion');
+      var customers=allRows(cfg.customers,cfg), pets=allRows(cfg.dogs,cfg);
+      var foundOwners=customers.filter(function(x){
+        return matchesName(plain(x.properties.Name),owner) ||
+          normalizePhone(plain(x.properties.Phone))===phone;
+      });
+      var foundPets=pets.filter(function(x){
+        return matchesName(plain(x.properties.Name),pet);
+      });
+      if(foundOwners.length || foundPets.length)
+        return {state:'BLOCKED',reason:'Customer or dog already exists; inspect existing records'};
+      writeLedger(ledger,key,row,'PENDING','APPROVED_SINGLE_WRITE_IN_PROGRESS','');
+      try {
+        var customer=createCustomer(owner,phone,customerPreference(form),cfg);
+        if(!customer || !customer.id)throw new Error('Customer creation response uncertain');
+        var dog=createPet(pet,customer.id,cfg);
+        if(!dog || !dog.id)throw new Error('Dog creation response uncertain');
+        writeLedger(ledger,key,row,'COMPLETED','APPROVED_SINGLE_WRITE_CREATED',dog.id);
+        return {state:'COMPLETED',operation:'create',customerPageId:customer.id,dogPageId:dog.id};
+      }catch(err){
+        writeLedger(ledger,key,row,'WRITE_UNCERTAIN',
+          'APPROVED_SINGLE_WRITE_MANUAL_RECONCILIATION_REQUIRED','');
+        throw new Error('APPROVED_WRITE_UNCERTAIN: manually inspect Notion before retry');
+      }
+    }finally{lock.releaseLock();}
+  }
   function retryPending() {
     var cfg=config(),ss=SpreadsheetApp.getActiveSpreadsheet();
     var sh=ss.getSheetByName(cfg.sheetName);
@@ -427,7 +489,7 @@ var TBL = (function () {
     return 'Connection and schema OK. DRY_RUN='+cfg.dryRun;
   }
   return {onFormSubmit:onFormSubmit, dryRunLatest:dryRunLatest,testWriteLatest:testWriteLatest,retryPending:retryPending,
-    installTrigger:installTrigger,testConnection:testConnection,testCreateFictionalDogOnce:testCreateFictionalDogOnce,
+    installTrigger:installTrigger,testConnection:testConnection,testCreateFictionalDogOnce:testCreateFictionalDogOnce,testWriteApprovedIntakeOnce:testWriteApprovedIntakeOnce,
     _test:{findCustomer:findCustomer,findPet:findPet,normalizeName:normalizeName,
       normalizePhone:normalizePhone,fictionalTestRow:fictionalTestRow,fictionalPreflight:fictionalPreflight,dogProfileSchema:function(){return Object.assign({},DOG_PROFILE_SCHEMA);},customerPreference:customerPreference,richText:richText,phoneUpdateDecision:phoneUpdateDecision}};
 })();
@@ -442,3 +504,6 @@ function testConnection() {return TBL.testConnection();}
 
 /** Manual one-time fictional Customer + Dog Profile creation. Never a trigger. */
 function testCreateFictionalDogOnce() {return TBL.testCreateFictionalDogOnce();}
+
+/** Manual single approved real intake. Never attach as a trigger. */
+function testWriteApprovedIntakeOnce() {return TBL.testWriteApprovedIntakeOnce();}
