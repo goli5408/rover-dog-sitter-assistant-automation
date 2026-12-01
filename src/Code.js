@@ -310,6 +310,84 @@ var TBL = (function () {
     console.log('testWriteLatest outcome: ' + result.state + ' (no personal data logged)');
     return result;
   }
+  // Manual, one-time production-scope test for a strictly fictional pair.
+  // Intentionally works while global DRY_RUN=true: the ordinary form trigger
+  // remains read-only throughout. Never attach this function to a trigger.
+  function fictionalTestRow(form) {
+    return normalizeName(form["Dog's name"])==='mapletest' &&
+      normalizeName(form["Owner's name"])==='jordan testwell' &&
+      normalizePhone(form['Phone number'])==='2025550147' &&
+      String(form.Other||'').indexOf(
+        'TEST SUBMISSION — Fictional data for Dog Profile v3 validation.')===0;
+  }
+  function fictionalPreflight(form, customers, pets) {
+    if(!fictionalTestRow(form))return {allowed:false,reason:'TEST_ROW_IDENTITY_MISMATCH'};
+    // Fail closed even if an existing customer has the same name OR phone, or
+    // an existing dog has the same name with a different owner.
+    var ownerHits=customers.filter(function(c){
+      return matchesName(plain(c.properties.Name),form["Owner's name"]) ||
+        normalizePhone(plain(c.properties.Phone))==='2025550147';
+    });
+    var dogHits=pets.filter(function(p){
+      return matchesName(plain(p.properties.Name),form["Dog's name"]);
+    });
+    if(ownerHits.length || dogHits.length)
+      return {allowed:false,reason:'FICTIONAL_PROFILE_ALREADY_EXISTS'};
+    return {allowed:true};
+  }
+  function testCreateFictionalDogOnce() {
+    var lock=LockService.getScriptLock();
+    if(!lock.tryLock(30000))throw new Error('TEST_CREATE_BLOCKED: sync lock unavailable');
+    try {
+      var cfg=config(), props=PropertiesService.getScriptProperties();
+      var ss=SpreadsheetApp.getActiveSpreadsheet();
+      var row=Number(props.getProperty('TEST_CREATE_ROW'));
+      var expectedSpreadsheet=String(props.getProperty('TEST_CREATE_SPREADSHEET_ID')||'').trim();
+      var confirmation=props.getProperty('TEST_CREATE_CONFIRM');
+      // No environment-wide live writes: every ordinary sync must remain dry.
+      if(!cfg.dryRun || props.getProperty('DRY_RUN')!=='true')
+        throw new Error('TEST_CREATE_BLOCKED: DRY_RUN must remain explicitly true');
+      if(confirmation!=='CREATE_FICTIONAL_PAIR_ONCE' ||
+         !Number.isInteger(row) || row<2 || !expectedSpreadsheet ||
+         ss.getId()!==expectedSpreadsheet)
+        throw new Error('TEST_CREATE_BLOCKED: row, spreadsheet, or one-time approval invalid');
+      // Consume approval before attempting any external side effects.
+      props.deleteProperty('TEST_CREATE_CONFIRM');
+      var sh=ss.getSheetByName(cfg.sheetName);
+      if(!sh || row>sh.getLastRow())
+        throw new Error('TEST_CREATE_BLOCKED: response row missing');
+      var form=formMap(sh,row);
+      if(!fictionalTestRow(form))
+        throw new Error('TEST_CREATE_BLOCKED: fictional row identity or marker differs');
+      var key=fingerprint(ss.getId()+'|'+sh.getSheetId()+'|'+row+'|'+form.Timestamp);
+      var ledger=logSheet(ss), previous=ledgerEntry(ledger,key);
+      if(previous && previous.state==='COMPLETED')
+        return {state:'SKIPPED',reason:'Already processed'};
+      if(previous && ['PENDING','WRITE_UNCERTAIN'].indexOf(previous.state)!==-1)
+        throw new Error('TEST_CREATE_BLOCKED: previous uncertain write requires manual reconciliation');
+      var customers=allRows(cfg.customers,cfg), pets=allRows(cfg.dogs,cfg);
+      var preflight=fictionalPreflight(form,customers,pets);
+      if(!preflight.allowed)
+        return {state:'BLOCKED',reason:preflight.reason};
+      var preference=customerPreference(form);
+      // Mark pending BEFORE the first POST, preventing automatic replay after
+      // a partial/ambiguous API success. Never retry a failed POST here.
+      writeLedger(ledger,key,row,'PENDING','FICTIONAL_TEST_WRITE_IN_PROGRESS','');
+      try {
+        var customer=createCustomer(form["Owner's name"],normalizePhone(form['Phone number']),preference,cfg);
+        if(!customer || !customer.id)throw new Error('Customer create response uncertain');
+        var dog=createPet(form["Dog's name"],customer.id,cfg);
+        if(!dog || !dog.id)throw new Error('Dog create response uncertain');
+        writeLedger(ledger,key,row,'COMPLETED','FICTIONAL_TEST_PAIR_CREATED',dog.id);
+        return {state:'COMPLETED',operation:'create',customer:'created',dog:'created',
+          customerPageId:customer.id,dogPageId:dog.id};
+      } catch(err) {
+        writeLedger(ledger,key,row,'WRITE_UNCERTAIN','FICTIONAL_TEST_MANUAL_RECONCILIATION_REQUIRED','');
+        // No automatic retry: a Customer may exist even if the Dog POST failed.
+        throw new Error('TEST_CREATE_WRITE_UNCERTAIN: manually inspect Notion before further action');
+      }
+    } finally {lock.releaseLock();}
+  }
   function retryPending() {
     var cfg=config(),ss=SpreadsheetApp.getActiveSpreadsheet();
     var sh=ss.getSheetByName(cfg.sheetName);
@@ -347,9 +425,9 @@ var TBL = (function () {
     return 'Connection and schema OK. DRY_RUN='+cfg.dryRun;
   }
   return {onFormSubmit:onFormSubmit, dryRunLatest:dryRunLatest,testWriteLatest:testWriteLatest,retryPending:retryPending,
-    installTrigger:installTrigger,testConnection:testConnection,
+    installTrigger:installTrigger,testConnection:testConnection,testCreateFictionalDogOnce:testCreateFictionalDogOnce,
     _test:{findCustomer:findCustomer,findPet:findPet,normalizeName:normalizeName,
-      normalizePhone:normalizePhone,dogProfileSchema:function(){return Object.assign({},DOG_PROFILE_SCHEMA);},customerPreference:customerPreference,richText:richText,phoneUpdateDecision:phoneUpdateDecision}};
+      normalizePhone:normalizePhone,fictionalTestRow:fictionalTestRow,fictionalPreflight:fictionalPreflight,dogProfileSchema:function(){return Object.assign({},DOG_PROFILE_SCHEMA);},customerPreference:customerPreference,richText:richText,phoneUpdateDecision:phoneUpdateDecision}};
 })();
 
 // Apps Script menu-visible handlers must be top-level functions.
@@ -359,3 +437,6 @@ function testWriteLatest() {return TBL.testWriteLatest();}
 function retryPending() {return TBL.retryPending();}
 function installTrigger() {return TBL.installTrigger();}
 function testConnection() {return TBL.testConnection();}
+
+/** Manual one-time fictional Customer + Dog Profile creation. Never a trigger. */
+function testCreateFictionalDogOnce() {return TBL.testCreateFictionalDogOnce();}
