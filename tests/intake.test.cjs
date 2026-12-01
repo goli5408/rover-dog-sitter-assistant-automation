@@ -134,3 +134,21 @@ test('manual fictional write requires explicit properties and does not disable g
  assert.match(src,/if \(fictionalTestRow\(form\)\) return \{state:'SKIPPED'/);
  assert.match(src,/function testCreateFictionalDogOnce\(\) \{return TBL\.testCreateFictionalDogOnce\(\);\}/);
 });
+
+test('real intake single-write acceptance is row-identity bound and keeps global dry run on',()=>{
+ const source=fs.readFileSync(__dirname+'/../src/Code.js','utf8');
+ assert.match(source,/function testWriteApprovedIntakeOnce\(\)/);
+ assert.match(source,/APPROVED_SPREADSHEET_ID/);
+ assert.match(source,/APPROVED_TIMESTAMP/);
+ assert.match(source,/APPROVED_OWNER/);
+ assert.match(source,/APPROVED_DOG/);
+ assert.match(source,/APPROVED_PHONE/);
+ assert.match(source,/APPROVED_ROW/);
+ assert.match(source,/WRITE_APPROVED_INTAKE_ONCE/);
+ assert.match(source,/props\.deleteProperty\('APPROVED_WRITE_CONFIRM'\)/);
+ assert.match(source,/writeLedger\(ledger,key,row,'PENDING'/);
+ assert.match(source,/writeLedger\(ledger,key,row,'WRITE_UNCERTAIN'/);
+ assert.match(source,/if\(foundOwners\.length \|\| foundPets\.length\)/);
+ assert.match(source,/if\(prev && prev\.state==='COMPLETED'\)/);
+ assert.match(source,/function testWriteApprovedIntakeOnce\(\) \{return TBL\.testWriteApprovedIntakeOnce\(\);\}/);
+});
