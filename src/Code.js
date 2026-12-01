@@ -210,6 +210,8 @@ var TBL = (function () {
       if (!sh) throw new Error('Form response sheet not found');
       if (!rowNumber || rowNumber < 2 || rowNumber > sh.getLastRow()) throw new Error('Invalid response row');
       var form = formMap(sh,rowNumber);
+      // Fictional fixture is excluded from normal form submission and retry workflows.
+      if (fictionalTestRow(form)) return {state:'SKIPPED',reason:'Fictional test fixture excluded from normal intake'};
       var key = fingerprint(ss.getId()+'|'+sh.getSheetId()+'|'+rowNumber+'|'+form.Timestamp);
       var ledger = logSheet(ss);
       var previous = ledgerEntry(ledger,key);
